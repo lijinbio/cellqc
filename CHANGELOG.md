@@ -1,3 +1,15 @@
+# Unreleased
+
+- SoupX runs on a Cell Ranger directory that holds only `raw_feature_bc_matrix.h5` and
+  `filtered_feature_bc_matrix.h5`. `SoupX::load10X` reads the MTX directories and `analysis/`, never the
+  `.h5` files: on such a directory it looked for `raw_gene_bc_matrices/<genome>/`, found none, and
+  `Seurat::Read10X` was given an empty path, which fails with "subscript out of bounds". Every such sample
+  fell back to the uncorrected counts (`ambient: fallback`). `ambient.R` now reads the two `.h5` files when
+  the MTX directories are absent, and clusters the cells with Seurat when there is no Cell Ranger
+  clustering (`analysis/clustering/{gene_expression_,}graphclust/clusters.csv`). The log line
+  `[ambient] <sample>: SoupX read ...` says which input and which clusters were used. A directory with the
+  MTX directories and `analysis/` is read as before, with unchanged results.
+
 # v0.3.6 - Sep 26, 2026
 
 - DoubletFinder is installed from conda. bioconda now packages it as `r-doubletfinder`, so
