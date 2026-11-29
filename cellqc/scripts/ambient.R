@@ -97,8 +97,72 @@ draw=function(fn) {
 }
 
 ## ---- SoupX -----------------------------------------------------------------
+# SoupX::load10X reads Cell Ranger's MTX directories (raw_feature_bc_matrix/,
+# filtered_feature_bc_matrix/) and the clusters under analysis/, never the .h5
+# files every other step reads. Given a delivery of the two .h5 files alone it
+# looked for raw_gene_bc_matrices/<genome>/, found none, and Seurat::Read10X
+# received an empty path: "subscript out of bounds", and the sample fell back to
+# uncorrected counts. Such a delivery is now read from the .h5 files, with the
+# Cell Ranger clusters when analysis/ is there and a Seurat clustering when not.
+h5_counts=function(h5) {
+	sce=read10xCounts(h5, col.names=TRUE)
+	rd=as.data.frame(SummarizedExperiment::rowData(sce))
+	# load10X keeps the Gene Expression features only; so does this.
+	if ('Type' %in% names(rd)) {
+		sce=sce[rd$Type=='Gene Expression', ]
+		rd=rd[rd$Type=='Gene Expression', , drop=FALSE]
+	}
+	symcol=if ('Symbol' %in% names(rd)) 'Symbol' else names(rd)[2]
+	m=as(counts(sce), 'CsparseMatrix')
+	# The rownames load10X gives (Seurat::Read10X's make.unique()d symbols), which
+	# align_features(..., 'symbol') maps back to the Ensembl IDs.
+	rownames(m)=make.unique(as.character(rd[[symcol]]))
+	m
+}
+
+cellranger_clusters=function(cells) {
+	for (sub in c('gene_expression_graphclust', 'graphclust')) {
+		f=file.path(crdir, 'analysis', 'clustering', sub, 'clusters.csv')
+		if (!file.exists(f)) next
+		cl=utils::read.csv(f, stringsAsFactors=FALSE)
+		cl=setNames(as.character(cl$Cluster), cl$Barcode)
+		if (all(cells %in% names(cl))) return(cl[cells])
+	}
+	NULL
+}
+
+seurat_clusters=function(toc) {
+	x=Seurat::CreateSeuratObject(counts=toc)
+	npc=min(30, ncol(x)-1)
+	x=Seurat::NormalizeData(x, verbose=FALSE)
+	x=Seurat::FindVariableFeatures(x, selection.method='vst', nfeatures=2000, verbose=FALSE)
+	x=Seurat::ScaleData(x, verbose=FALSE)
+	x=Seurat::RunPCA(x, npcs=npc, verbose=FALSE, seed.use=seed)
+	x=Seurat::FindNeighbors(x, dims=1:npc, verbose=FALSE)
+	x=Seurat::FindClusters(x, random.seed=seed, verbose=FALSE)
+	setNames(as.character(Seurat::Idents(x)), colnames(x))
+}
+
+soupx_channel=function() {
+	mtx=dir.exists(file.path(crdir, 'raw_feature_bc_matrix')) ||
+		dir.exists(file.path(crdir, 'raw_gene_bc_matrices'))
+	sc=if (mtx) load10X(crdir, verbose=FALSE) else SoupChannel(h5_counts(raw_h5), h5_counts(filt_h5))
+	if (is.null(sc$metaData$clusters)) {
+		cl=cellranger_clusters(colnames(sc$toc))
+		from='Cell Ranger graph clusters'
+		if (is.null(cl)) {
+			cl=seurat_clusters(sc$toc)
+			from='Seurat clusters (no Cell Ranger analysis/ in the delivery)'
+		}
+		sc=setClusters(sc, cl)
+		cat(sprintf('[ambient] %s: SoupX read %s, %s (%d clusters)\n', sampleid,
+			if (mtx) 'the MTX directories' else 'the .h5 files', from, length(unique(cl))))
+	}
+	sc
+}
+
 run_soupx=function() {
-	sc=load10X(crdir, verbose=FALSE)
+	sc=soupx_channel()
 	sc=autoEstCont(sc, doPlot=FALSE, forceAccept=TRUE, verbose=TRUE)
 	rho=sc$fit$rhoEst
 	list(

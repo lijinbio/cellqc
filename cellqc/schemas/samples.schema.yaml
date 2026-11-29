@@ -8,7 +8,7 @@ properties:
     description: sample name/identifier
   cellranger:
     type: string
-    description: Cell Ranger output directory of the sample. It is expected to include raw_feature_bc_matrix.h5, filtered_feature_bc_matrix.h5, and analysis.
+    description: Cell Ranger output directory of the sample. It must include raw_feature_bc_matrix.h5 and filtered_feature_bc_matrix.h5. SoupX also uses the MTX directories and analysis/ (Cell Ranger clusters) when they are there.
   nreaction:
     type: integer
     description: Number of reactions in the library preparation. This value is used to estimate the doublet ratio per sample (E.g., "ncell*10%/nreaction/13000").
