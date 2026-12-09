@@ -1,6 +1,19 @@
 # tests
 
-Three scripts, no framework, no test data in the repository.
+The scripts generate small fixtures or accept paths to user-supplied data.
+
+## Feature identity regression tests
+
+```bash
+python tests/test_feature_ids.py
+```
+
+Run in the CellQC environment. The suite writes synthetic 10x HDF5 matrices to a temporary
+directory and exercises the ambient, count-filtering, doublet-filtering and postprocessing rules.
+It supplies fixed doublet calls so the surviving barcodes and their counts are known exactly.
+Two features share the symbol `RPSA`, and a third has the literal symbol `RPSA-1`. The checks
+cover duplicate ID errors, per-ID counts, reference order, symbol-based QC before and after
+ambient correction, and the final H5AD and feature TSV.
 
 ## `dryrun.sh` — smoke test
 

@@ -45,7 +45,12 @@ cellqc_guard('doubletfinder', requires=snakemake@input[['upstream']], {
 	}
 	stopifnot('counts' %in% assayNames(sce))
 
-	x=CreateSeuratObject(counts=assay(sce, 'counts'), meta.data=as.data.frame(colData(sce)))
+	# Seurat rewrites underscores and pipes as dashes. Distinct reference IDs
+	# can then collide. Only this barcode-level caller needs local row names.
+	mat=assay(sce, 'counts')
+	seurat_ids=chartr('_|', '--', rownames(mat))
+	if (anyDuplicated(seurat_ids)) rownames(mat)=make.unique(seurat_ids)
+	x=CreateSeuratObject(counts=mat, meta.data=as.data.frame(colData(sce)))
 	cat(sprintf('[doubletfinder] %s: %d genes x %d cells\n', sampleid, nrow(x), ncol(x)))
 
 	npc=min(30, ncol(x)-1)

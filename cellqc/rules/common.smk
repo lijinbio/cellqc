@@ -54,6 +54,7 @@ def postproc_input(wildcards):
   """
   s = wildcards.sample
   ins = {'h5ad': f"filterdoublet/{s}.h5ad", 'upstream': f"filterdoublet/{s}_status.tsv"}
+  ins['filtered'] = get_filteredh5(wildcards)
   if samples.loc[s, 'has_bam']:
     ins['nf'] = f"nuclear_fraction/{s}.txt.gz"
     ins['nf_status'] = f"nuclear_fraction/{s}_status.tsv"

@@ -32,34 +32,30 @@ filt_h5=file.path(crdir, 'filtered_feature_bc_matrix.h5')
 raw_h5=file.path(crdir, 'raw_feature_bc_matrix.h5')
 
 ## ---- Gene identifiers ------------------------------------------------------
-# SoupX::load10X goes through Seurat::Read10X, whose rownames are make.unique()d
-# gene SYMBOLS -- the Ensembl IDs are lost. v0.1.0 wrote the matrix that way, so
-# every downstream .h5ad carried symbols only. Recover the IDs by rebuilding the
-# exact same make.unique() mapping from the feature table, and assert it matches
-# rather than trusting it.
-feature_table=function() {
-	sce=read10xCounts(filt_h5, col.names=TRUE)
-	rd=as.data.frame(SummarizedExperiment::rowData(sce))
-	idcol=if ('ID' %in% names(rd)) 'ID' else names(rd)[1]
-	symcol=if ('Symbol' %in% names(rd)) 'Symbol' else names(rd)[2]
-	data.frame(
-		gene_id=as.character(rd[[idcol]]),
-		gene_symbol=as.character(rd[[symcol]]),
-		seurat_rowname=make.unique(as.character(rd[[symcol]])),
-		stringsAsFactors=FALSE
-		)
+# Every matrix uses the exact Cell Ranger IDs. Symbols are annotations and can
+# occur on any number of rows, including names that already end in .1 or -1.
+read_genes=function(path) {
+	sce=read10xCounts(path, col.names=TRUE, row.names='id')
+	if ('Type' %in% names(rowData(sce))) {
+		gex=rowData(sce)$Type %in% 'Gene Expression'
+		if (!all(gex)) sce=sce[gex, , drop=FALSE]
+	}
+	ids=as.character(rowData(sce)$ID)
+	if (!length(ids) || anyNA(ids) || any(!nzchar(trimws(ids))) || anyDuplicated(ids))
+		stop(sprintf('%s must contain unique, nonempty Cell Ranger gene IDs', basename(path)))
+	if (!identical(rownames(sce), ids))
+		stop(sprintf('%s row names differ from its Cell Ranger IDs', basename(path)))
+	sce
 }
 
-align_features=function(counts, keyed_by) {
-	# Return counts reordered to the canonical feature order, plus id/symbol
-	# vectors, so every method writes an identically-indexed matrix.
-	key=switch(keyed_by, symbol=features$seurat_rowname, id=features$gene_id)
-	if (!setequal(rownames(counts), key)) {
-		stop(sprintf(
-			'Feature mismatch for %s: matrix has %d rows, feature table %d, %d shared. Refusing to write a mislabelled matrix.',
-			sampleid, nrow(counts), length(key), length(intersect(rownames(counts), key))))
-	}
-	counts[key, , drop=FALSE]
+align_features=function(x, source) {
+	ids=rownames(x)
+	key=rownames(filtered)
+	if (identical(ids, key)) return(x)
+	pos=match(key, ids)
+	if (length(ids)!=length(key) || anyNA(pos) || anyDuplicated(ids))
+		stop(sprintf('%s feature IDs do not match the filtered Cell Ranger IDs', source))
+	x[pos, , drop=FALSE]
 }
 
 ## ---- Figure ----------------------------------------------------------------
@@ -97,28 +93,63 @@ draw=function(fn) {
 }
 
 ## ---- SoupX -----------------------------------------------------------------
+# load10X constructs the channel before callers can align raw and filtered rows.
+# Seurat 5.5.1 Read10X also leaves rownames unset with unique.features=FALSE.
+# Read the MEX sidecars literally for the legacy and v3 layouts.
+read_raw_mex=function() {
+	dir=file.path(crdir, 'raw_feature_bc_matrix')
+	v3=dir.exists(dir)
+	if (!v3) {
+		dir=list.dirs(file.path(crdir, 'raw_gene_bc_matrices'), recursive=FALSE)
+		if (length(dir)!=1L) stop('Expected one Cell Ranger raw gene matrix directory')
+	}
+	mex_file=function(name) {
+		path=file.path(dir, name)
+		if (file.exists(path)) path else paste0(path, '.gz')
+	}
+	read_tsv=function(name) utils::read.delim(mex_file(name), header=FALSE,
+		colClasses='character', na.strings=character(), quote='', comment.char='')
+	features=read_tsv(if (v3) 'features.tsv' else 'genes.tsv')
+	raw=as(Matrix::readMM(mex_file('matrix.mtx')), 'CsparseMatrix')
+	dimnames(raw)=list(features[[1]], read_tsv('barcodes.tsv')[[1]])
+	if (v3) raw=raw[features[[3]] %in% 'Gene Expression', , drop=FALSE]
+	raw
+}
+
 run_soupx=function() {
-	sc=load10X(crdir, verbose=FALSE)
+	# Prefer the matrices used by load10X when present. HDF5-only outs are
+	# common as well; both readers join to the same filtered HDF5 ID axis.
+	has_mex=any(dir.exists(file.path(crdir, c('raw_feature_bc_matrix', 'raw_gene_bc_matrices'))))
+	raw=if (has_mex) read_raw_mex() else counts(read_genes(raw_h5))
+	raw=align_features(raw, 'Raw matrix')
+	# autoEstCont uses the graph clusters; k-means labels and t-SNE are display
+	# metadata in load10X and do not enter the estimate. Support count and multi.
+	cluster_files=file.path(crdir, 'analysis', 'clustering',
+		c('gene_expression_graphclust', 'gex/graphclust', 'graphclust'), 'clusters.csv')
+	cluster_file=cluster_files[file.exists(cluster_files)][1]
+	if (is.na(cluster_file)) stop('Missing Cell Ranger graph clusters for SoupX')
+	clusters=utils::read.csv(cluster_file, colClasses='character')
+	cells=colnames(filtered)
+	if (!all(cells %in% clusters$Barcode))
+		clusters$Barcode=sub('-1$', '', clusters$Barcode)
+	if (anyDuplicated(clusters$Barcode) || !all(cells %in% clusters$Barcode))
+		stop('Cell Ranger graph clusters do not match the filtered barcodes')
+	sc=SoupChannel(as(raw, 'dgCMatrix'), as(counts(filtered), 'dgCMatrix'))
+	sc=setClusters(sc, setNames(clusters$Cluster, clusters$Barcode))
 	sc=autoEstCont(sc, doPlot=FALSE, forceAccept=TRUE, verbose=TRUE)
 	rho=sc$fit$rhoEst
 	list(
 		contamination=setNames(rep(rho, ncol(sc$toc)), colnames(sc$toc)),
 		global=rho,
-		counts=align_features(adjustCounts(sc, roundToInt=TRUE), 'symbol'),
+		counts=align_features(adjustCounts(sc, roundToInt=TRUE), 'SoupX result'),
 		plot=function() plot_soupx(sc$fit)
 		)
 }
 
 ## ---- DecontX ---------------------------------------------------------------
 run_decontx=function() {
-	suppressPackageStartupMessages({
-		library(celda)
-		library(SingleCellExperiment)
-	})
-	x=read10xCounts(filt_h5, col.names=TRUE)
-	stopifnot('counts' %in% assayNames(x))
-	bg=if (file.exists(raw_h5)) read10xCounts(raw_h5, col.names=TRUE) else NULL
-	res=if (is.null(bg)) decontX(x, seed=seed) else decontX(x, background=bg, seed=seed)
+	bg=if (file.exists(raw_h5)) align_features(read_genes(raw_h5), 'Raw matrix') else NULL
+	res=decontX(filtered, background=bg, seed=seed)
 	cont=res$decontX_contamination
 	names(cont)=colnames(res)
 	list(
@@ -126,7 +157,7 @@ run_decontx=function() {
 		global=mean(cont),
 		# decontX returns fractional counts; round so the matrix stays integer
 		# UMI counts, which every downstream count-based model assumes.
-		counts=align_features(round(assay(res, 'decontXcounts')), 'id'),
+		counts=align_features(round(assay(res, 'decontXcounts')), 'DecontX result'),
 		plot=function() plot_decontx(cont)
 		)
 }
@@ -145,8 +176,10 @@ runners=list(soupx=run_soupx, decontx=run_decontx)
 methods=unique(c(method, compare))
 methods=methods[methods!='none']
 
+if ('decontx' %in% methods) suppressPackageStartupMessages(library(celda))
+
 cellqc_guard('ambient', {
-	features=feature_table()
+	filtered=read_genes(filt_h5)
 
 	# Each method is run on its own. A method that fails on this sample -- SoupX's
 	# autoEstCont finds no marker genes in a low-complexity channel -- is recorded
@@ -183,11 +216,11 @@ cellqc_guard('ambient', {
 	# fallback. The contamination table's `applied` column follows it.
 	applied=method
 	if (method=='none') {
-		corrected=align_features(counts(read10xCounts(filt_h5, col.names=TRUE)), 'id')
+		corrected=counts(filtered)
 		draw(function() { plot.new(); title(main=sprintf('%s: no ambient correction applied', sampleid)) })
 	} else if (is.null(corrected)) {
 		applied='none'
-		corrected=align_features(counts(read10xCounts(filt_h5, col.names=TRUE)), 'id')
+		corrected=counts(filtered)
 		draw(function() plot_failed(method, failures[[method]]))
 		cellqc_fallback(sprintf('%s failed (%s); uncorrected Cell Ranger counts used', method, failures[[method]]))
 	} else {
@@ -195,15 +228,14 @@ cellqc_guard('ambient', {
 	}
 
 	## ---- Write the corrected matrix --------------------------------------------
-	orig=read10xCounts(filt_h5, col.names=TRUE)
-	tot_before=sum(counts(orig))
+	tot_before=sum(counts(filtered))
 	tot_after=sum(corrected)
 
 	write10xCounts(
 		outh5, corrected,
 		barcodes=colnames(corrected),
-		gene.id=features$gene_id,
-		gene.symbol=features$gene_symbol,
+		gene.id=rownames(filtered),
+		gene.symbol=as.character(rowData(filtered)$Symbol),
 		type='HDF5', version='3', overwrite=TRUE
 		)
 

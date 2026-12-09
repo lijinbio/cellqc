@@ -1,7 +1,7 @@
 # vim: set noexpandtab tabstop=2 shiftwidth=2 softtabstop=-1 fileencoding=utf-8:
 """Post-processing for downstream integration. Writes the final matrix.
 
-Prefixes the cell barcode with the sample ID, makes var names unique, drops the
+Prefixes the cell barcode with the sample ID, indexes features by Cell Ranger gene ID, drops the
 `raw` layer, and attaches the nuclear fraction when it was computed. The nuclear
 fraction input is absent for samples with no Cell Ranger BAM (detected at DAG
 construction), so its presence is checked rather than assumed. When the
@@ -16,6 +16,7 @@ placeholder a failed or skipped step leaves behind.
 """
 
 import anndata as ad
+import h5py
 import pandas as pd
 import scanpy as sc
 
@@ -51,6 +52,36 @@ def add_metadata(indata, metadata, what):
 	return indata
 
 
+def restore_legacy_features(result, filtered):
+	"""Join the filtered H5 feature table to v0.3.x rows without reading counts."""
+	with h5py.File(filtered, 'r') as h5:
+		if 'matrix' in h5:
+			features = h5['matrix/features']
+			if 'gene_id' in features:
+				raise ValueError(f'{filtered}: probe-level matrix; a gene-level reference is required.')
+			reference = pd.DataFrame(index=features['id'].asstr()[:])
+			reference['gene_symbol'] = features['name'].asstr()[:]
+			reference['feature_types'] = features['feature_type'].asstr()[:]
+			if 'genome' in features:
+				reference['genome'] = features['genome'].asstr()[:]
+			reference = reference.loc[reference['feature_types'].eq('Gene Expression')]
+		else:
+			# Legacy Cell Ranger H5 files have one group per genome.
+			if len(h5) != 1:
+				raise ValueError(f'{filtered}: ambiguous legacy reference with {len(h5)} genome groups.')
+			features = next(iter(h5.values()))
+			reference = pd.DataFrame({'gene_symbol': features['gene_names'].asstr()[:]},
+				index=features['genes'].asstr()[:])
+
+	ids = result.var['gene_ids']
+	if (not reference.index.is_unique or not ids.is_unique or len(ids) != len(reference)
+			or not ids.isin(reference.index).all()):
+		raise ValueError('Intermediate gene_ids and reference GEX IDs must match one-to-one.')
+	aligned = reference.loc[ids.to_numpy()]
+	for key in aligned:
+		result.var[key] = aligned[key].to_numpy()
+
+
 def main(st):
 	x = sc.read_h5ad(infile)
 	n_in = x.n_obs
@@ -82,7 +113,17 @@ def main(st):
 
 	result.obs.index = sampleid + '_' + result.obs.index.astype(str)
 	result.obs['sampleid'] = sampleid
-	result.var_names_make_unique(join='.')
+	if 'gene_symbol' not in result.var:
+		try:
+			restore_legacy_features(result, snakemake.input['filtered'])
+			qcutil.set_feature_axis(result, infile)
+		except (KeyError, ValueError, OSError) as exc:
+			raise ValueError(f'{infile}: legacy feature recovery failed ({exc}). '
+				'Verify the original filtered H5 and rerun filterbycount and downstream stages.') from exc
+		print(f'[postproc] {sampleid}: restored legacy feature annotations by gene ID; '
+			'QC metrics and cell selection are from the earlier run.', flush=True)
+	else:
+		qcutil.set_feature_axis(result, infile)
 
 	assert result.n_obs == n_in, f'{sampleid}: postproc changed the cell count {n_in} -> {result.n_obs}'
 	result.write_h5ad(outfile, compression='gzip')

@@ -132,41 +132,20 @@ def gene_set_label(name, spec=None):
 	return f'% {name}'
 
 
-# `var_names_make_unique()` renames the second copy of a duplicated symbol to
-# `NAME-1`. Every matrix cellqc reads has been through it, so a set defined with
-# an anchored pattern has to see past the suffix: without this, a reference that
-# carries `RPSA` twice counts one of them and the ribosomal percentage is quietly
-# short by a gene. Both the name and its de-suffixed form are tried.
-DEDUP_SUFFIX = re.compile(r'-\d+$')
-
-
-def gene_set_mask(var_names, spec):
-	"""Which features belong to a gene set, and how they were recognised.
-
-	Returns `(mask, matched_by)` with `matched_by` one of `pattern`, `symbol` or
-	`none`. `matched_by` is reported and written to the stats file rather than
-	kept internal -- how a cohort's percentage was defined is exactly what a
-	reader needs before comparing it with another cohort's.
-	"""
-	names = [str(n) for n in var_names]
-	forms = [(n, DEDUP_SUFFIX.sub('', n)) for n in names]
+def gene_set_mask(symbols, spec):
+	"""Match exact reference symbols, returning the mask and the match method."""
+	names = list(symbols)
 	patterns = [re.compile(p, re.IGNORECASE) for p in (spec.get('patterns') or ())]
 	excludes = [re.compile(p, re.IGNORECASE) for p in (spec.get('exclude') or ())]
-
-	def kept(pair):
-		return not any(r.search(f) for r in excludes for f in pair)
+	eligible = np.array([not any(r.search(n) for r in excludes) for n in names], dtype=bool)
 
 	if patterns:
-		mask = np.fromiter(
-			(kept(pair) and any(r.search(f) for r in patterns for f in pair) for pair in forms),
-			dtype=bool, count=len(names))
+		mask = eligible & np.array([any(r.search(n) for r in patterns) for n in names], dtype=bool)
 		if mask.any():
 			return mask, 'pattern'
 	wanted = {str(x).upper() for x in (spec.get('symbols') or ())}
 	if wanted:
-		mask = np.fromiter(
-			(kept(pair) and any(f.upper() in wanted for f in pair) for pair in forms),
-			dtype=bool, count=len(names))
+		mask = eligible & np.array([n.upper() in wanted for n in names], dtype=bool)
 		if mask.any():
 			return mask, 'symbol'
 	return np.zeros(len(names), dtype=bool), 'none'
@@ -181,7 +160,7 @@ def gene_set_percent(adata, spec):
 	`(pct, n_genes, matched_by)`; `pct` is NaN for a barcode with no counts, and
 	all-zero when nothing matched -- `n_genes` is what tells those two apart.
 	"""
-	mask, matched_by = gene_set_mask(adata.var_names, spec)
+	mask, matched_by = gene_set_mask(adata.var['gene_symbol'], spec)
 	total = np.asarray(adata.X.sum(axis=1)).ravel().astype(float)
 	set_counts = np.asarray(adata.X[:, mask].sum(axis=1)).ravel().astype(float)
 	with np.errstate(invalid='ignore', divide='ignore'):
@@ -198,6 +177,39 @@ def mito_percent(adata, spec=None):
 
 OBS_INDEX_NAME = 'barcode'
 VAR_INDEX_NAME = 'gene'
+
+
+def set_feature_axis(adata, source):
+	"""Index counts by the supplied IDs, keeping both feature columns for export."""
+	for key in ('gene_ids', 'gene_symbol'):
+		if key not in adata.var:
+			raise ValueError(f'{source}: missing var[{key!r}]. Rerun filterbycount and downstream stages.')
+		if not all(isinstance(v, str) and v.strip() for v in adata.var[key]):
+			raise ValueError(f'{source}: {key} contains missing, empty or non-string values.')
+	ids = adata.var['gene_ids']
+	if ids.duplicated().any():
+		examples = ids[ids.duplicated()].unique()[:3].tolist()
+		raise ValueError(f'{source}: duplicate Cell Ranger gene_ids (e.g. {examples}).')
+	# A distinct index name also lets both fields round-trip through H5AD and TSV.
+	adata.var_names = ids.to_numpy()
+	adata.var_names.name = VAR_INDEX_NAME
+
+
+def read_10x_counts(path):
+	"""Read GEX counts and preserve Scanpy's original symbol index before switching to IDs."""
+	import h5py
+	import scanpy as sc
+
+	# Scanpy uses this dataset to distinguish a probe's target gene from its row ID.
+	with h5py.File(path, 'r') as h5:
+		if 'matrix/features/gene_id' in h5:
+			raise ValueError(f'{path}: probe-level matrix; supply a gene-level Cell Ranger feature matrix.')
+	adata = sc.read_10x_h5(path, gex_only=True)
+	if 'gene_symbol' in adata.var and not np.array_equal(adata.var['gene_symbol'], adata.var_names):
+		raise ValueError(f'{path}: gene_symbol metadata disagrees with the 10x feature names.')
+	adata.var['gene_symbol'] = adata.var_names.to_numpy()
+	set_feature_axis(adata, path)
+	return adata
 
 
 def write_obs_var(adata, obs_file, var_file):

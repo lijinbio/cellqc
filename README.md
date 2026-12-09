@@ -24,6 +24,43 @@ Human, mouse and macaque references work out of the box: the QC gene sets are co
 (`geneset`), and the mitochondrial set falls back to bare mtDNA symbols for references such as Ensembl
 Mmul_10 that carry no `MT-`/`mt-` prefix. Any other organism is a config edit, not a code change.
 
+Count matrices use the ID from the Cell Ranger reference as the feature index, including the
+Ensembl ID for references that use Ensembl. The original symbols are available in
+`adata.var["gene_symbol"]` and the exported feature TSV. For example, these two lookups retrieve
+one symbol by ID and every ID associated with a symbol, respectively.
+
+```python
+symbol = adata.var.loc[feature_id, "gene_symbol"]
+ids = adata.var_names[adata.var["gene_symbol"].eq("RPSA")]
+```
+
+For Seurat, use the same IDs as RNA assay row names. For a Cell Ranger v3 MTX directory,
+validate the IDs before reading it and compare row names after import. This also works with
+Seurat 5.5.1, whose `Read10X(..., unique.features = FALSE)` can leave row names unset.
+
+```r
+ref <- read.delim(gzfile(file.path(path, "features.tsv.gz")), header = FALSE,
+                  colClasses = "character", na.strings = character(), quote = "")
+ids <- ref[[1]][ref[[3]] == "Gene Expression"]
+stopifnot(length(ids) > 0L, all(nzchar(ids)), !anyDuplicated(ids))
+counts <- Seurat::Read10X(path, gene.column = 1)
+if (is.list(counts)) counts <- counts[["Gene Expression"]]
+stopifnot(identical(rownames(counts), ids))
+```
+
+When using a CellQC result in Seurat, attach its exported feature table to the RNA assay
+by ID. This lookup also works with an assay containing a subset of genes.
+
+```r
+features <- read.delim(gzfile(var_tsv), row.names = "gene", check.names = FALSE,
+                       colClasses = "character", na.strings = character())
+ids <- rownames(obj[["RNA"]])
+stopifnot(!anyDuplicated(ids), all(ids %in% rownames(features)))
+annotations <- features[ids, "gene_symbol", drop = FALSE]
+stopifnot(identical(rownames(annotations), ids))
+obj[["RNA"]] <- SeuratObject::AddMetaData(obj[["RNA"]], metadata = annotations)
+```
+
 ![workflow](https://raw.githubusercontent.com/lijinbio/cellqc/master/docs/workflow.png)
 
 The diagram is generated from source: `bash docs/make_figures.sh` renders it from `docs/workflow.dot`.
@@ -281,7 +318,7 @@ the true heterotypic count. The bias direction is known, constant, and stated in
 
 | Path | Contents |
 |---|---|
-| `result/{sample}.h5ad` | **The final matrix.** QC'd counts prepared for integration: sample-prefixed barcodes, unique var names, no `raw` layer, nuclear fraction attached when available. `.obs` carries the QC metrics on the corrected counts (`total_counts`, …) and their pre-correction counterparts (`raw_total_counts`, …), plus every doublet caller's score/class; `.uns` records which caller decided removal. |
+| `result/{sample}.h5ad` | **The final matrix.** QC'd counts prepared for integration: sample-prefixed barcodes, unique Cell Ranger feature IDs in reference order, no `raw` layer, nuclear fraction attached when available. `.obs` carries the QC metrics on the corrected counts (`total_counts`, …) and their pre-correction counterparts (`raw_total_counts`, …), plus every doublet caller's score/class; `.uns` records which caller decided removal. |
 | `result/{sample}_obs.txt.gz`, `result/{sample}_var.txt.gz` | `.obs` and `.var` as gzipped TSVs, indexed by `barcode` and `gene`. Everything the matrix knows about each cell and each feature, readable without anndata. |
 | `result/metrics.csv` | Every scalar the run produced, one row per sample: Cell Ranger metrics, knee/inflection, ambient contamination per method, per-criterion filter counts, each doublet caller's count and their concordance, nuclear-fraction quartiles, and the retained fraction. Assembled from the same collected data as the reports, so it cannot disagree with them — join on `sampleid` instead of scraping a number out of the HTML. **Every sample has a row, including one that failed a step**: what was not computed is `NA`. The last columns are `status_<step>` for each step, `qc_included` and `qc_excluded_reason`. |
 | `result/qc_status.csv` | `sample, step, status, message` for every step of every sample. `status` is `ok`, `fallback` (completed on a substitute, e.g. uncorrected counts after SoupX failed), `failed` (the message is the error) or `skipped` (a step it needs was unusable; the message carries that step's reason). A final `result` row per sample says whether it reached `result/`. |
@@ -350,7 +387,7 @@ threshold. That gives:
 ```
 out/result/S1.h5ad            the final QC'd matrix
 out/result/S1_obs.txt.gz      per-cell QC metrics and doublet scores, indexed by barcode
-out/result/S1_var.txt.gz      the feature table, indexed by gene
+out/result/S1_var.txt.gz      the feature table, indexed by Cell Ranger feature ID
 out/result/report.html        self-contained QC report
 out/result/report_slides.pdf  slide deck
 ```

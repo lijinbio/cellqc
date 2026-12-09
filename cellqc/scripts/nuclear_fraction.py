@@ -46,7 +46,7 @@ bam_path = os.path.join(cellranger, qcutil.BAM_NAME)
 
 def cell_barcodes():
 	"""The called-cell barcodes, in Cell Ranger's order."""
-	adata = sc.read_10x_h5(filtered_h5)
+	adata = qcutil.read_10x_counts(filtered_h5)
 	return list(adata.obs_names)
 
 
@@ -189,8 +189,7 @@ def plot(barcodes, nf):
 	matplotlib = qcutil.setup_matplotlib()
 	import matplotlib.pyplot as plt
 
-	adata = sc.read_10x_h5(filtered_h5)
-	adata.var_names_make_unique()
+	adata = qcutil.read_10x_counts(filtered_h5)
 	umi = np.asarray(adata.X.sum(axis=1)).ravel()
 	order = pd.Index(adata.obs_names)
 	pct_mt, n_mt_genes, matched_by = qcutil.mito_percent(adata, mito_geneset)

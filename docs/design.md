@@ -504,3 +504,19 @@ a silent method switch is not.
 its job even if every failure was handled, so `onsuccess` raises. Errors that are not about a sample
 (configuration, missing inputs, environment, a deck that will not compile) fail the run as before. Missing
 Cell Ranger matrices are now checked at DAG construction, before any compute.
+
+## Feature identity in v0.3.7
+
+Cell Ranger can assign distinct feature IDs to genes with the same symbol. A suffix based on
+the order in which symbols were seen makes a poor key for joining samples or corrected counts.
+CellQC uses the reference ID verbatim for each matrix column. The original symbol travels with
+it in `var["gene_symbol"]`, where duplicates retain their meaning. Symbol-based QC can therefore
+select both features, and ID-based downstream comparisons can distinguish them. The exported
+feature TSV uses the same row order as the final matrix.
+
+A 300-feature, 200-cell SoupX fixture gave the same contamination estimate (0.036) and the
+same 60,000 corrected entries as the stock loader, including both IDs for a duplicated symbol.
+Both runs corrected 129,475 input UMIs to 124,765. Permuting the raw reference rows gave
+identical results after alignment by ID. The analogous DecontX comparison gave 123,552 UMIs
+with both raw row orders. The final AnnData and Seurat RNA assay can use the same IDs and
+carry the original symbols as feature metadata.

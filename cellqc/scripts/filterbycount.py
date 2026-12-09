@@ -74,11 +74,18 @@ def qc_metrics(adata):
 	"""
 	matched = {}
 	for name in SET_NAMES:
-		mask, matched_by = qcutil.gene_set_mask(adata.var_names, genesets[name])
+		if name in adata.var:
+			raise ValueError(f'Gene set {name!r} conflicts with an existing feature metadata column.')
+		mask, matched_by = qcutil.gene_set_mask(adata.var['gene_symbol'], genesets[name])
 		adata.var[name] = mask
 		matched[name] = (int(mask.sum()), matched_by)
-	sc.pp.calculate_qc_metrics(
-		adata, qc_vars=SET_NAMES, percent_top=None, log1p=False, inplace=True)
+	obs_qc, var_qc = sc.pp.calculate_qc_metrics(
+		adata, qc_vars=SET_NAMES, percent_top=None, log1p=False, inplace=False)
+	conflicts = var_qc.columns.intersection(adata.var.columns)
+	if len(conflicts):
+		raise ValueError(f'Count-based QC column names already used in feature metadata: {list(conflicts)}.')
+	adata.obs[obs_qc.columns] = obs_qc
+	adata.var[var_qc.columns] = var_qc
 	return adata, matched
 
 
@@ -90,8 +97,16 @@ def add_raw_metrics(adata):
 	reopening the Cell Ranger matrix and joining it by hand. Same metric
 	definitions, same gene sets, so the pairs are comparable.
 	"""
-	raw = sc.read_10x_h5(rawfile)
-	raw.var_names_make_unique()
+	raw = qcutil.read_10x_counts(rawfile)
+	if not adata.var_names.equals(raw.var_names):
+		if raw.n_vars != adata.n_vars or not raw.var_names.isin(adata.var_names).all():
+			raise ValueError(f'{infile}: ambient feature IDs differ from the GEX IDs in {rawfile}.')
+		adata = adata[:, raw.var_names].copy()
+	if not np.array_equal(raw.var['gene_symbol'].to_numpy(), adata.var['gene_symbol'].to_numpy()):
+		raise ValueError(f'{infile}: ambient gene symbols differ from {rawfile} for the same IDs.')
+	# R rewrites the 10x H5 and can drop tags or supply placeholder annotations.
+	# Copy the aligned reference before either matrix acquires its own QC columns.
+	adata.var = raw.var.copy()
 	raw, _ = qc_metrics(raw)
 
 	missing = adata.obs.index.difference(raw.obs.index)
@@ -108,8 +123,7 @@ def add_raw_metrics(adata):
 
 
 def main(st):
-	adata = sc.read_10x_h5(infile)
-	adata.var_names_make_unique()
+	adata = qcutil.read_10x_counts(infile)
 	adata.obs['sampleid'] = sampleid
 
 	# Inspect before analysing: assert the matrix is what the rest of the
@@ -122,8 +136,8 @@ def main(st):
 			'count-based model (DoubletFinder, scDblFinder) assumes UMI counts.'
 			)
 
-	adata, matched = qc_metrics(adata)
 	adata = add_raw_metrics(adata)
+	adata, matched = qc_metrics(adata)
 	n_before = adata.n_obs
 	n_mt_genes = matched[MITO_SET][0]
 	print(
@@ -144,7 +158,7 @@ def main(st):
 		print(
 			f'[filterbycount] {sampleid}: WARNING no gene matched the {MITO_SET!r} set '
 			f'({genesets[MITO_SET]}). pct_counts_mt is 0 for every cell, so the mito '
-			'threshold excludes nothing. Check that var_names are gene symbols for the '
+			'threshold excludes nothing. Check the gene_symbol values for the '
 			'expected organism, and add the reference\'s names to geneset.mt if not.',
 			flush=True,
 			)

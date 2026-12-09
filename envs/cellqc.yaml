@@ -1,4 +1,4 @@
-# cellqc v0.3.6 runtime environment.
+# cellqc v0.3.7 runtime environment.
 # Everything here comes from conda-forge/bioconda, DoubletFinder included
 # (bioconda r-doubletfinder since v0.3.6; before that it was a GitHub build).
 #

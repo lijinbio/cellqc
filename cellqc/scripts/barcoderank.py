@@ -26,7 +26,7 @@ sampleid = snakemake.params['sampleid']
 
 
 def totals_from_h5(path):
-	adata = sc.read_10x_h5(path)
+	adata = qcutil.read_10x_counts(path)
 	return np.asarray(adata.X.sum(axis=1)).ravel(), adata.n_obs
 
 

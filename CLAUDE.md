@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Version
 
-The tree is **v0.3.6**. `docs/design.md` carries the design rationale and the validation results —
+The tree is **v0.3.7**. `docs/design.md` carries the design rationale and the validation results —
 read it before changing the workflow.
 
 Environment: `envs/cellqc.yaml`, all conda. DoubletFinder is bioconda's `r-doubletfinder` (≥ 2.0.6) since
@@ -67,8 +67,7 @@ Rules to keep:
 threshold that excluded nothing, and no error. Sets are now config (`geneset`), matched by case-insensitive
 `patterns` with exact `symbols` as a **fallback used only when no pattern matched anything** — never a
 union, because bare `COX1` is also a legacy alias of the nuclear gene PTGS1. `ribo` and `hb` are computed,
-plotted and recorded but **never filtered on**. Matching sees past `var_names_make_unique()` (`RPSA` →
-`RPSA-1`), and `exclude` keeps `RPS6K*`/`RPS19BP1` out of `ribo` and `HBEGF`/`HBP1`/`HBS1L` out of `hb`.
+plotted and recorded but **never filtered on**. Matching uses the Cell Ranger symbols in `var["gene_symbol"]`, including both copies of a duplicated symbol, and `exclude` keeps `RPS6K*`/`RPS19BP1` out of `ribo` and `HBEGF`/`HBP1`/`HBS1L` out of `hb`.
 
 ### Validation status (reference sample GSE188280, CR 10.0.0, 13,559 cells)
 
@@ -170,7 +169,7 @@ and `.var` are readable without anndata. Rules use **named** outputs (`h5ad=`, `
 positional indices.
 
 `filterdoublet/{s}.h5ad` is `temp()`. It has the same cells and counts as `result/{s}.h5ad`, differing only
-in the barcode prefix, unique var names and the nuclear-fraction columns, so keeping it wrote every count
+in the barcode prefix and the nuclear-fraction columns, so keeping it wrote every count
 matrix to disk twice (72 MB per sample on the reference cohort). **Do not add it to `final_targets()`** —
 requesting it would stop Snakemake ever deleting it.
 

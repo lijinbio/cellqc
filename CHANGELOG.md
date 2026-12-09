@@ -1,3 +1,12 @@
+# v0.3.7 - Dec 9, 2026
+
+- Count matrices and feature TSVs use the unique IDs supplied by the Cell Ranger reference. The
+  `gene_symbol` column retains the exact reference symbols, including duplicates. Code that used
+  symbols to slice an H5AD can select all matching IDs with
+  `adata.var_names[adata.var["gene_symbol"].eq(symbol)]`.
+- Mitochondrial, ribosomal and hemoglobin QC uses the symbol annotation. Missing or duplicate
+  feature IDs produce a sample diagnostic.
+
 # v0.3.6 - Sep 26, 2026
 
 - DoubletFinder is installed from conda. bioconda now packages it as `r-doubletfinder`, so
